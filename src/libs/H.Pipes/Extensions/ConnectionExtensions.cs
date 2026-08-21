@@ -22,8 +22,15 @@ public static class ConnectionExtensions
 #endif
     public static async Task<ConnectionMessageEventArgs<T>> WaitMessageAsync<T>(this IPipeConnection<T> connection, Func<CancellationToken, Task>? func = null, CancellationToken cancellationToken = default)
     {
+        if (func == null)
+        {
+            return await connection.WaitEventAsync<ConnectionMessageEventArgs<T>>(
+                nameof(connection.MessageReceived),
+                cancellationToken).ConfigureAwait(false);
+        }
+
         return await connection.WaitEventAsync<ConnectionMessageEventArgs<T>>(
-            func ?? (token => Task.Delay(TimeSpan.Zero, token)),
+            func,
             nameof(connection.MessageReceived),
             cancellationToken).ConfigureAwait(false);
     }
@@ -43,7 +50,12 @@ public static class ConnectionExtensions
 #endif
     public static async Task<ConnectionMessageEventArgs<T>> WaitMessageAsync<T>(this IPipeConnection<T> connection, TimeSpan timeout, Func<CancellationToken, Task>? func = null)
     {
-        using var tokenSource = new CancellationTokenSource(timeout);
+        using var tokenSource = new CancellationTokenSource();
+        using var timer = new Timer(
+            state => ((CancellationTokenSource)state!).Cancel(),
+            tokenSource,
+            (int)timeout.TotalMilliseconds,
+            Timeout.Infinite);
 
         return await connection.WaitMessageAsync(func, tokenSource.Token).ConfigureAwait(false);
     }

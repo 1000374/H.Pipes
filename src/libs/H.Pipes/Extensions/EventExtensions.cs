@@ -141,7 +141,10 @@ internal static class EventExtensions
         {
             await func(cancellationToken).ConfigureAwait(false);
 
-            _ = await Task.WhenAll(tasks).ConfigureAwait(false);
+            foreach (var task in tasks)
+            {
+                _ = await task.ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -198,7 +201,11 @@ internal static class EventExtensions
         {
             await func(cancellationToken).ConfigureAwait(false);
 
-            _ = await Task.WhenAny(tasks).ConfigureAwait(false);
+            while (!tasks.Any(task => task.IsCompleted))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                cancellationToken.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(1));
+            }
         }
         catch (OperationCanceledException)
         {

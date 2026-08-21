@@ -1,4 +1,4 @@
-using System.IO.Pipes;
+﻿using System.IO.Pipes;
 using H.Pipes.Args;
 
 namespace H.Pipes;
@@ -38,7 +38,7 @@ public interface IPipeClient : IPipeConnection
     bool IsConnected { get; }
 
     /// <summary>
-    /// <see langword="true"/> if <see cref="ConnectAsync"/> in process.
+    /// <see langword="true"/> if <see cref="Connect"/> is in process.
     /// </summary>
     bool IsConnecting { get; }
 
@@ -71,17 +71,19 @@ public interface IPipeClient : IPipeConnection
     #region Methods
 
     /// <summary>
-    /// Connects to the named pipe server asynchronously.
+    /// Connects to the named pipe server. When <see cref="AutoReconnect"/> is enabled,
+    /// an unavailable server does not block indefinitely and later attempts continue
+    /// at <see cref="ReconnectionInterval"/>.
     /// </summary>
     /// <exception cref="InvalidOperationException"></exception>
-    Task ConnectAsync(CancellationToken cancellationToken = default);
+    void Connect(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Disconnects from server.
     /// </summary>
     /// <param name="_"></param>
     /// <returns></returns>
-    Task DisconnectAsync(CancellationToken _ = default);
+    void Disconnect(CancellationToken _ = default);
 
     #endregion
 }
@@ -122,7 +124,7 @@ public interface IPipeClient<T> : IPipeConnection<T>
     bool IsConnected { get; }
 
     /// <summary>
-    /// <see langword="true"/> if <see cref="ConnectAsync"/> in process.
+    /// <see langword="true"/> if <see cref="Connect"/> is in process.
     /// </summary>
     bool IsConnecting { get; }
 
@@ -155,17 +157,19 @@ public interface IPipeClient<T> : IPipeConnection<T>
     #region Methods
 
     /// <summary>
-    /// Connects to the named pipe server asynchronously.
+    /// Connects to the named pipe server. When <see cref="AutoReconnect"/> is enabled,
+    /// an unavailable server does not block indefinitely and later attempts continue
+    /// at <see cref="ReconnectionInterval"/>.
     /// </summary>
     /// <exception cref="InvalidOperationException"></exception>
-    Task ConnectAsync(CancellationToken cancellationToken = default);
+    void Connect(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Disconnects from server.
     /// </summary>
     /// <param name="_"></param>
     /// <returns></returns>
-    Task DisconnectAsync(CancellationToken _ = default);
+    void Disconnect(CancellationToken _ = default);
 
     #endregion
 }

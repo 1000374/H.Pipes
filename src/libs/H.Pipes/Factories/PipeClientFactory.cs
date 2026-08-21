@@ -11,24 +11,36 @@ public static class PipeClientFactory
     /// <summary>
     /// Internal usage
     /// </summary>
-    public static async Task<PipeStreamWrapper> ConnectAsync(
+    public static PipeStreamWrapper Connect(
         string pipeName,
         string serverName,
         Func<string, string, NamedPipeClientStream>? func = null,
         CancellationToken cancellationToken = default)
     {
-        var pipe = await CreateAndConnectAsync(pipeName, serverName, func, cancellationToken).ConfigureAwait(false);
-
+        var pipe = CreateAndConnect(pipeName, serverName, func, cancellationToken);
         return new PipeStreamWrapper(pipe);
     }
 
     /// <summary>
-    /// Internal usage
+    /// Creates and connects a pipe using the synchronous .NET 4.0 API.
     /// </summary>
-    public static async Task<NamedPipeClientStream> CreateAndConnectAsync(
+    public static NamedPipeClientStream CreateAndConnect(
         string pipeName,
         string serverName,
         Func<string, string, NamedPipeClientStream>? func = null,
+        CancellationToken cancellationToken = default)
+    {
+        return CreateAndConnect(pipeName, serverName, func, Timeout.Infinite, cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates and connects a pipe with a synchronous timeout.
+    /// </summary>
+    public static NamedPipeClientStream CreateAndConnect(
+        string pipeName,
+        string serverName,
+        Func<string, string, NamedPipeClientStream>? func,
+        int timeout,
         CancellationToken cancellationToken = default)
     {
         var pipe = func != null
@@ -39,20 +51,17 @@ public static class PipeClientFactory
 
         try
         {
-            await pipe.ConnectAsync(cancellationToken).ConfigureAwait(false);
+            using (cancellationToken.Register(pipe.Dispose))
+            {
+                pipe.Connect(timeout);
+            }
 
             return pipe;
         }
         catch
         {
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-            await pipe.DisposeAsync().ConfigureAwait(false);
-#elif NET461_OR_GREATER || NETSTANDARD2_0
             pipe.Dispose();
-#else
-#error Target Framework is not supported
-#endif
-
+            cancellationToken.ThrowIfCancellationRequested();
             throw;
         }
     }
@@ -62,6 +71,9 @@ public static class PipeClientFactory
     /// </summary>
     public static NamedPipeClientStream Create(string pipeName, string serverName)
     {
+        // A duplex pipe has a dedicated blocking reader while callers may write from
+        // another thread. The overlapped handle is therefore required even though
+        // this net40 implementation only exposes and invokes synchronous APIs.
         return new NamedPipeClientStream(
             serverName: serverName,
             pipeName: pipeName,

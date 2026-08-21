@@ -1,4 +1,4 @@
-using H.Formatters;
+﻿using H.Formatters;
 using H.Pipes.Args;
 
 namespace H.Pipes;
@@ -6,7 +6,7 @@ namespace H.Pipes;
 /// <summary>
 /// Base interface for raw byte pipe connections.
 /// </summary>
-public interface IPipeConnection : IAsyncDisposable
+public interface IPipeConnection : IDisposable
 {
     #region Events
 
@@ -30,7 +30,7 @@ public interface IPipeConnection : IAsyncDisposable
     /// <param name="value">Message to send.</param>
     /// <param name="cancellationToken"></param>
     /// <exception cref="InvalidOperationException"></exception>
-    Task WriteAsync(byte[] value, CancellationToken cancellationToken = default);
+    void Write(byte[] value, CancellationToken cancellationToken = default);
 
     #endregion
 }
@@ -39,7 +39,7 @@ public interface IPipeConnection : IAsyncDisposable
 /// Base interface for typed pipe connections.
 /// </summary>
 /// <typeparam name="T">Reference type to read/write from the named pipe.</typeparam>
-public interface IPipeConnection<T> : IAsyncDisposable
+public interface IPipeConnection<T> : IDisposable
 {
     #region Properties
 
@@ -72,7 +72,7 @@ public interface IPipeConnection<T> : IAsyncDisposable
     /// <param name="value">Message to send.</param>
     /// <param name="cancellationToken"></param>
     /// <exception cref="InvalidOperationException"></exception>
-    Task WriteAsync(T value, CancellationToken cancellationToken = default);
+    void Write(T value, CancellationToken cancellationToken = default);
 
     #endregion
 }

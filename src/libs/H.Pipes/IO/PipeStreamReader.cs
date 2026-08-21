@@ -7,12 +7,6 @@ namespace H.Pipes.IO;
 /// Wraps a <see cref="PipeStream"/> object and reads from it.
 /// </summary>
 public sealed class PipeStreamReader : IDisposable
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-        , IAsyncDisposable
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-#else
-#error Target Framework is not supported
-#endif
 {
     #region Properties
 
@@ -47,12 +41,12 @@ public sealed class PipeStreamReader : IDisposable
     /// <returns>Number of bytes of data the client will be sending.</returns>
     /// <exception cref="InvalidOperationException">The pipe is disconnected, waiting to connect, or the handle has not been set.</exception>
     /// <exception cref="IOException">Any I/O error occurred.</exception>
-    private async Task<int> ReadLengthAsync(CancellationToken cancellationToken = default)
+    private int ReadLength(CancellationToken cancellationToken = default)
     {
-        var bytes = await ReadAsync(
+        var bytes = Read(
             length: sizeof(int),
             throwIfReadLessThanLength: false,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken);
         if (bytes.Length == 0)
         {
             IsConnected = false;
@@ -62,7 +56,7 @@ public sealed class PipeStreamReader : IDisposable
         return IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytes, 0));
     }
 
-    private async Task<byte[]> ReadAsync(
+    private byte[] Read(
         int length,
         bool throwIfReadLessThanLength = true,
         CancellationToken cancellationToken = default)
@@ -71,18 +65,13 @@ public sealed class PipeStreamReader : IDisposable
         var offset = 0;
         do
         {
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-            var read = await BaseStream.ReadAsync(buffer.AsMemory(start: offset, buffer.Length - offset), cancellationToken).ConfigureAwait(false);
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-            var read = await BaseStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
-#else
-#error Target Framework is not supported
-# endif
+            cancellationToken.ThrowIfCancellationRequested();
+            var read = BaseStream.Read(buffer, offset, buffer.Length - offset);
             if (read == 0)
             {
                 return throwIfReadLessThanLength
                     ? throw new IOException("Unable to read data. Returned 0 bytes.")
-                    : Array.Empty<byte>();
+                    : new byte[0];
             }
             
             offset += read;
@@ -96,16 +85,16 @@ public sealed class PipeStreamReader : IDisposable
     /// or the pipe is disconnected.
     /// </summary>
     /// <returns>The next object read from the pipe, or <c>null</c> if the pipe disconnected.</returns>
-    public async Task<byte[]?> ReadAsync(CancellationToken cancellationToken = default)
+    public byte[]? Read(CancellationToken cancellationToken = default)
     {
-        var length = await ReadLengthAsync(cancellationToken).ConfigureAwait(false);
+        var length = ReadLength(cancellationToken);
 
         return length == 0
-            ? IsConnected ? Array.Empty<byte>() : default
-            : await ReadAsync(
+            ? IsConnected ? new byte[0] : default
+            : Read(
                 length: length,
                 throwIfReadLessThanLength: true,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken);
     }
 
     #endregion
@@ -119,19 +108,6 @@ public sealed class PipeStreamReader : IDisposable
     {
         BaseStream.Dispose();
     }
-
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-    /// <summary>
-    /// Dispose internal <see cref="PipeStream"/>
-    /// </summary>
-    public async ValueTask DisposeAsync()
-    {
-        await BaseStream.DisposeAsync().ConfigureAwait(false);
-    }
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-#else
-#error Target Framework is not supported
-#endif
 
     #endregion
 }

@@ -6,12 +6,6 @@ namespace H.Pipes.IO;
 /// Wraps a <see cref="PipeStream"/> object to read and write .NET CLR objects.
 /// </summary>
 public sealed class PipeStreamWrapper : IDisposable
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-        , IAsyncDisposable
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-#else
-#error Target Framework is not supported
-#endif
 {
     #region Properties
 
@@ -65,45 +59,28 @@ public sealed class PipeStreamWrapper : IDisposable
     #region Public methods
 
     /// <summary>
-    /// Reads the next object from the pipe. 
+    /// Reads the next object synchronously.
     /// </summary>
-    /// <returns>The next object read from the pipe, or <c>null</c> if the pipe disconnected.</returns>
-    public async Task<byte[]?> ReadAsync(CancellationToken cancellationToken = default)
+    public byte[]? Read(CancellationToken cancellationToken = default)
     {
-        return await Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        return Reader.Read(cancellationToken);
     }
 
     /// <summary>
-    /// Writes an object to the pipe.  This method blocks until all data is sent.
+    /// Writes an object synchronously.
     /// </summary>
-    /// <param name="buffer">Object to write to the pipe</param>
-    /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(byte[] buffer, CancellationToken cancellationToken = default)
+    public void Write(byte[] buffer, CancellationToken cancellationToken = default)
     {
-        await Writer.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
-
-#if NET461_OR_GREATER || NET5_0_OR_GREATER
+        Writer.Write(buffer, cancellationToken);
         Writer.WaitForPipeDrain();
-#elif NETSTANDARD2_0_OR_GREATER
-#else
-#error Target Framework is not supported
-#endif
     }
 
     /// <summary>
     /// Dispose internal <see cref="PipeStream"/>
     /// </summary>
-    public async Task StopAsync()
+    public void Stop()
     {
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-        await DisposeAsync().ConfigureAwait(false);
-#elif NET461_OR_GREATER || NETSTANDARD2_0
         Dispose();
-
-        await Task.CompletedTask.ConfigureAwait(false);
-#else
-#error Target Framework is not supported
-#endif
     }
 
     #endregion
@@ -121,23 +98,6 @@ public sealed class PipeStreamWrapper : IDisposable
         Reader.Dispose();
         Writer.Dispose();
     }
-
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-    /// <summary>
-    /// Dispose internal <see cref="PipeStream"/>
-    /// </summary>
-    public async ValueTask DisposeAsync()
-    {
-        await BaseStream.DisposeAsync().ConfigureAwait(false);
-
-        // This is redundant, just to avoid mistakes and follow the general logic of Dispose
-        await Reader.DisposeAsync().ConfigureAwait(false);
-        await Writer.DisposeAsync().ConfigureAwait(false);
-    }
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-#else
-#error Target Framework is not supported
-#endif
 
     #endregion
 }

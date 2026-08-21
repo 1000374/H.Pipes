@@ -1,4 +1,4 @@
-using System.IO.Pipes;
+﻿using System.IO.Pipes;
 using H.Formatters;
 using H.Pipes.Args;
 using H.Pipes.Factories;
@@ -127,27 +127,17 @@ public class SingleConnectionPipeClient : IPipeClient
 
         ReconnectionInterval = reconnectionInterval ?? TimeSpan.FromMilliseconds(100);
         ReconnectionTimer = new System.Timers.Timer(ReconnectionInterval.TotalMilliseconds);
-        ReconnectionTimer.Elapsed += async (_, _) =>
+        ReconnectionTimer.Elapsed += (_, _) =>
         {
             try
             {
                 if (!IsConnected && !IsConnecting)
                 {
-                    using var cancellationTokenSource = new CancellationTokenSource(ReconnectionInterval);
-
-                    try
-                    {
-                        await ConnectAsync(cancellationTokenSource.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                    }
+                    TryConnect(ReconnectionInterval);
                 }
             }
             catch (Exception exception)
             {
-                ReconnectionTimer.Stop();
-
                 OnExceptionOccurred(exception);
             }
         };
@@ -158,26 +148,43 @@ public class SingleConnectionPipeClient : IPipeClient
     #region Public methods
 
     /// <inheritdoc/>
-    public async Task ConnectAsync(CancellationToken cancellationToken = default)
+    public void Connect(CancellationToken cancellationToken = default)
     {
+        if (AutoReconnect)
+        {
+            ReconnectionTimer.Start();
+
+            if (!cancellationToken.CanBeCanceled)
+            {
+                TryConnect(ReconnectionInterval);
+                return;
+            }
+        }
+
+        ConnectCore(cancellationToken);
+    }
+
+    private void ConnectCore(CancellationToken cancellationToken, int timeout = Timeout.Infinite)
+    {
+        while (IsConnecting)
+        {
+            cancellationToken.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(1));
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        if (IsConnected)
+        {
+            return;
+        }
+
         try
         {
             IsConnecting = true;
 
-            if (AutoReconnect)
-            {
-                ReconnectionTimer.Start();
-            }
-            if (IsConnected)
-            {
-                throw new InvalidOperationException("Already connected");
-            }
-
 #pragma warning disable CA2000 // Dispose objects before losing scope
-            var dataPipe = await PipeClientFactory
-                .CreateAndConnectAsync(PipeName, ServerName, CreatePipeStreamFunc, cancellationToken)
+            var dataPipe = PipeClientFactory
+                .CreateAndConnect(PipeName, ServerName, CreatePipeStreamFunc, timeout, cancellationToken);
 #pragma warning restore CA2000 // Dispose objects before losing scope
-                    .ConfigureAwait(false);
 
             var connection = CreateConnection(dataPipe, PipeName, ServerName);
             Connection = connection;
@@ -186,12 +193,6 @@ public class SingleConnectionPipeClient : IPipeClient
 
             OnConnected(new ConnectionEventArgs(connection));
         }
-        catch (Exception)
-        {
-            ReconnectionTimer.Stop();
-
-            throw;
-        }
         finally
         {
             IsConnecting = false;
@@ -199,11 +200,11 @@ public class SingleConnectionPipeClient : IPipeClient
     }
 
     /// <inheritdoc/>
-    public async Task DisconnectAsync(CancellationToken _ = default)
+    public void Disconnect(CancellationToken _ = default)
     {
         ReconnectionTimer.Stop();
 
-        await DisconnectInternalAsync().ConfigureAwait(false);
+        DisconnectInternal();
     }
 
     /// <summary>
@@ -213,22 +214,23 @@ public class SingleConnectionPipeClient : IPipeClient
     /// <param name="value">Message to send to the server.</param>
     /// <param name="cancellationToken"></param>
     /// <exception cref="InvalidOperationException"></exception>
-    public async Task WriteAsync(byte[] value, CancellationToken cancellationToken = default)
+    public void Write(byte[] value, CancellationToken cancellationToken = default)
     {
         if (!IsConnected && AutoReconnect && !IsConnecting)
         {
-            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            Connect(cancellationToken);
         }
         while (IsConnecting)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(1), cancellationToken).ConfigureAwait(false);
+            cancellationToken.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(1));
+            cancellationToken.ThrowIfCancellationRequested();
         }
         if (Connection == null)
         {
             throw new InvalidOperationException("Client is not connected");
         }
 
-        await Connection.WriteAsync(value, cancellationToken).ConfigureAwait(false);
+        Connection.Write(value, cancellationToken);
     }
 
     #endregion
@@ -236,11 +238,11 @@ public class SingleConnectionPipeClient : IPipeClient
     #region IDisposable
 
     /// <inheritdoc/>
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
         ReconnectionTimer.Dispose();
 
-        await DisconnectInternalAsync().ConfigureAwait(false);
+        DisconnectInternal();
 
         GC.SuppressFinalize(this);
     }
@@ -269,11 +271,15 @@ public class SingleConnectionPipeClient : IPipeClient
     {
         connection = connection ?? throw new ArgumentNullException(nameof(connection));
 
-        connection.Disconnected += async (_, args) =>
+        connection.Disconnected += (_, args) =>
         {
             try
             {
-                await DisconnectInternalAsync().ConfigureAwait(false);
+                if (ReferenceEquals(Connection, connection))
+                {
+                    Connection = null;
+                }
+                connection.Stop();
             }
             catch (Exception exception)
             {
@@ -290,15 +296,28 @@ public class SingleConnectionPipeClient : IPipeClient
 
     #region Private methods
 
-    private async Task DisconnectInternalAsync()
+    private void TryConnect(TimeSpan timeout)
+    {
+        try
+        {
+            ConnectCore(
+                CancellationToken.None,
+                timeout <= TimeSpan.Zero ? 1 : (int)Math.Min(timeout.TotalMilliseconds, int.MaxValue));
+        }
+        catch (TimeoutException)
+        {
+            // The server is not available yet. The reconnect timer will try again.
+        }
+    }
+
+    private void DisconnectInternal()
     {
         if (Connection == null)
         {
             return;
         }
 
-        await Connection.StopAsync().ConfigureAwait(false);
-
+        Connection.Stop();
         Connection = null;
     }
 
@@ -418,22 +437,23 @@ public class SingleConnectionPipeClient<T> : SingleConnectionPipeClient, IPipeCl
     /// <param name="value">Message to send to the server.</param>
     /// <param name="cancellationToken"></param>
     /// <exception cref="InvalidOperationException"></exception>
-    public async Task WriteAsync(T value, CancellationToken cancellationToken = default)
+    public void Write(T value, CancellationToken cancellationToken = default)
     {
         if (!IsConnected && AutoReconnect && !IsConnecting)
         {
-            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            Connect(cancellationToken);
         }
         while (IsConnecting)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(1), cancellationToken).ConfigureAwait(false);
+            cancellationToken.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(1));
+            cancellationToken.ThrowIfCancellationRequested();
         }
         if (Connection == null)
         {
             throw new InvalidOperationException("Client is not connected");
         }
 
-        await Connection.WriteAsync(value, cancellationToken).ConfigureAwait(false);
+        Connection.Write(value, cancellationToken);
     }
 
     #endregion

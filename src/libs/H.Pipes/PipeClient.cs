@@ -1,4 +1,4 @@
-using System.IO.Pipes;
+﻿using System.IO.Pipes;
 using System.Text;
 using H.Formatters;
 using H.Pipes.Args;
@@ -132,27 +132,17 @@ public class PipeClient : IPipeClient
 
         ReconnectionInterval = reconnectionInterval ?? TimeSpan.FromMilliseconds(100);
         ReconnectionTimer = new System.Timers.Timer(ReconnectionInterval.TotalMilliseconds);
-        ReconnectionTimer.Elapsed += async (_, _) =>
+        ReconnectionTimer.Elapsed += (_, _) =>
         {
             try
             {
                 if (!IsConnected && !IsConnecting)
                 {
-                    using var cancellationTokenSource = new CancellationTokenSource(ReconnectionInterval);
-
-                    try
-                    {
-                        await ConnectAsync(cancellationTokenSource.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                    }
+                    TryConnect(ReconnectionInterval);
                 }
             }
             catch (Exception exception)
             {
-                ReconnectionTimer.Stop();
-
                 OnExceptionOccurred(exception);
             }
         };
@@ -163,14 +153,33 @@ public class PipeClient : IPipeClient
     #region Public methods
 
     /// <summary>
-    /// Connects to the named pipe server asynchronously.
+    /// Connects to the named pipe server. With <see cref="AutoReconnect"/> enabled,
+    /// the first attempt is bounded by <see cref="ReconnectionInterval"/> and later
+    /// attempts continue on the reconnect timer, allowing the client to start first.
     /// </summary>
     /// <exception cref="InvalidOperationException"></exception>
-    public async Task ConnectAsync(CancellationToken cancellationToken = default)
+    public void Connect(CancellationToken cancellationToken = default)
+    {
+        if (AutoReconnect)
+        {
+            ReconnectionTimer.Start();
+
+            if (!cancellationToken.CanBeCanceled)
+            {
+                TryConnect(ReconnectionInterval);
+                return;
+            }
+        }
+
+        ConnectCore(cancellationToken);
+    }
+
+    private void ConnectCore(CancellationToken cancellationToken, int timeout = Timeout.Infinite)
     {
         while (IsConnecting)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(1), cancellationToken).ConfigureAwait(false);
+            cancellationToken.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(1));
+            cancellationToken.ThrowIfCancellationRequested();
         }
 
         if (IsConnected)
@@ -182,22 +191,17 @@ public class PipeClient : IPipeClient
         {
             IsConnecting = true;
 
-            if (AutoReconnect)
-            {
-                ReconnectionTimer.Start();
-            }
-
-            var connectionPipeName = await GetConnectionPipeName(cancellationToken).ConfigureAwait(false);
+            var connectionPipeName = GetConnectionPipeName(timeout, cancellationToken);
 
             // Connect to the actual data pipe.
 #pragma warning disable CA2000 // Dispose objects before losing scope
-            var dataPipe = await PipeClientFactory.CreateAndConnectAsync(
+            var dataPipe = PipeClientFactory.CreateAndConnect(
                 pipeName: connectionPipeName,
                 serverName: ServerName,
                 func: CreatePipeStreamForConnectionFunc ?? CreatePipeStreamFunc,
-                cancellationToken: cancellationToken)
+                timeout: timeout,
+                cancellationToken: cancellationToken);
 #pragma warning restore CA2000 // Dispose objects before losing scope
-                    .ConfigureAwait(false);
 
             var connection = CreateConnection(dataPipe, connectionPipeName, ServerName);
             Connection = connection;
@@ -205,12 +209,7 @@ public class PipeClient : IPipeClient
             connection.Start();
 
             OnConnected(new ConnectionEventArgs(connection));
-        }
-        catch (Exception)
-        {
-            ReconnectionTimer.Stop();
 
-            throw;
         }
         finally
         {
@@ -223,11 +222,11 @@ public class PipeClient : IPipeClient
     /// </summary>
     /// <param name="_"></param>
     /// <returns></returns>
-    public async Task DisconnectAsync(CancellationToken _ = default)
+    public void Disconnect(CancellationToken _ = default)
     {
         ReconnectionTimer.Stop();
 
-        await DisconnectInternalAsync().ConfigureAwait(false);
+        DisconnectInternal();
     }
 
     /// <summary>
@@ -237,18 +236,18 @@ public class PipeClient : IPipeClient
     /// <param name="value">Message to send to the server.</param>
     /// <param name="cancellationToken"></param>
     /// <exception cref="InvalidOperationException"></exception>
-    public async Task WriteAsync(byte[] value, CancellationToken cancellationToken = default)
+    public void Write(byte[] value, CancellationToken cancellationToken = default)
     {
         if (!IsConnected && AutoReconnect)
         {
-            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            Connect(cancellationToken);
         }
         if (Connection == null)
         {
             throw new InvalidOperationException("Client is not connected");
         }
 
-        await Connection.WriteAsync(value, cancellationToken).ConfigureAwait(false);
+        Connection.Write(value, cancellationToken);
     }
 
     #endregion
@@ -258,11 +257,11 @@ public class PipeClient : IPipeClient
     /// <summary>
     /// Dispose internal resources.
     /// </summary>
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
         ReconnectionTimer.Dispose();
 
-        await DisconnectInternalAsync().ConfigureAwait(false);
+        DisconnectInternal();
 
         GC.SuppressFinalize(this);
     }
@@ -291,11 +290,15 @@ public class PipeClient : IPipeClient
     {
         connection = connection ?? throw new ArgumentNullException(nameof(connection));
 
-        connection.Disconnected += async (_, args) =>
+        connection.Disconnected += (_, args) =>
         {
             try
             {
-                await DisconnectInternalAsync().ConfigureAwait(false);
+                if (ReferenceEquals(Connection, connection))
+                {
+                    Connection = null;
+                }
+                connection.Stop();
             }
             catch (Exception exception)
             {
@@ -312,15 +315,28 @@ public class PipeClient : IPipeClient
 
     #region Private methods
 
-    private async Task DisconnectInternalAsync()
+    private void TryConnect(TimeSpan timeout)
+    {
+        try
+        {
+            ConnectCore(
+                CancellationToken.None,
+                timeout <= TimeSpan.Zero ? 1 : (int)Math.Min(timeout.TotalMilliseconds, int.MaxValue));
+        }
+        catch (TimeoutException)
+        {
+            // The server is not available yet. The reconnect timer will try again.
+        }
+    }
+
+    private void DisconnectInternal()
     {
         if (Connection == null)
         {
             return;
         }
 
-        await Connection.DisposeAsync().ConfigureAwait(false);
-
+        Connection.Stop();
         Connection = null;
     }
 
@@ -329,20 +345,21 @@ public class PipeClient : IPipeClient
     /// </summary>
     /// <exception cref="InvalidOperationException"></exception>
     /// <returns></returns>
-    private async Task<string> GetConnectionPipeName(CancellationToken cancellationToken = default)
+    private string GetConnectionPipeName(
+        int timeout = Timeout.Infinite,
+        CancellationToken cancellationToken = default)
     {
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
 #pragma warning disable CA2000 // Dispose objects before losing scope
-        var handshake = await PipeClientFactory.ConnectAsync(PipeName, ServerName, CreatePipeStreamFunc, cancellationToken).ConfigureAwait(false);
+        using var handshake = new H.Pipes.IO.PipeStreamWrapper(
+            PipeClientFactory.CreateAndConnect(
+                PipeName,
+                ServerName,
+                CreatePipeStreamFunc,
+                timeout,
+                cancellationToken));
 #pragma warning restore CA2000 // Dispose objects before losing scope
-        await using (handshake.ConfigureAwait(false))
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-        using var handshake = await PipeClientFactory.ConnectAsync(PipeName, ServerName, CreatePipeStreamFunc, cancellationToken).ConfigureAwait(false);
-#else
-#error Target Framework is not supported
-#endif
         {
-            var bytes = await handshake.ReadAsync(cancellationToken).ConfigureAwait(false);
+            var bytes = handshake.Read(cancellationToken);
             if (bytes == null)
             {
                 throw new InvalidOperationException("Connection failed: Returned by server pipeName is null");
@@ -468,18 +485,18 @@ public class PipeClient<T> : PipeClient, IPipeClient<T>
     /// <param name="value">Message to send to the server.</param>
     /// <param name="cancellationToken"></param>
     /// <exception cref="InvalidOperationException"></exception>
-    public async Task WriteAsync(T value, CancellationToken cancellationToken = default)
+    public void Write(T value, CancellationToken cancellationToken = default)
     {
         if (!IsConnected && AutoReconnect)
         {
-            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            Connect(cancellationToken);
         }
         if (Connection == null)
         {
             throw new InvalidOperationException("Client is not connected");
         }
 
-        await Connection.WriteAsync(value, cancellationToken).ConfigureAwait(false);
+        Connection.Write(value, cancellationToken);
     }
 
     #endregion

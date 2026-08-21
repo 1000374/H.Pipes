@@ -1,4 +1,4 @@
-using System.IO.Pipes;
+﻿using System.IO.Pipes;
 using H.Pipes.Args;
 
 namespace H.Pipes;
@@ -54,12 +54,12 @@ public interface IPipeServer : IPipeConnection
     /// </summary>
     /// <exception cref="InvalidOperationException"></exception>
     /// <exception cref="IOException"></exception>
-    Task StartAsync(CancellationToken cancellationToken = default);
+    void Start(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Closes all open client connections and stops listening for new ones.
     /// </summary>
-    Task StopAsync(CancellationToken _ = default);
+    void Stop(CancellationToken _ = default);
 
     #endregion
 }
@@ -116,12 +116,12 @@ public interface IPipeServer<T> : IPipeConnection<T>
     /// </summary>
     /// <exception cref="InvalidOperationException"></exception>
     /// <exception cref="IOException"></exception>
-    Task StartAsync(CancellationToken cancellationToken = default);
+    void Start(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Closes all open client connections and stops listening for new ones.
     /// </summary>
-    Task StopAsync(CancellationToken _ = default);
+    void Stop(CancellationToken _ = default);
 
     #endregion
 }

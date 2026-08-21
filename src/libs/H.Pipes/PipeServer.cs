@@ -1,4 +1,4 @@
-using System.IO.Pipes;
+﻿using System.IO.Pipes;
 using System.Text;
 using H.Formatters;
 using H.Pipes.Args;
@@ -30,7 +30,7 @@ public class PipeServer : IPipeServer
     public Action<NamedPipeServerStream>? PipeStreamInitializeAction { get; set; }
 
     /// <summary>
-    /// Indicates whether to wait for a name to be released when calling StartAsync().
+    /// Indicates whether to wait for a name to be released when calling Start().
     /// </summary>
     public bool WaitFreePipe { get; set; }
 
@@ -42,14 +42,14 @@ public class PipeServer : IPipeServer
     /// <summary>
     /// Connected clients.
     /// </summary>
-    public IReadOnlyCollection<PipeConnection> ConnectedClients => Connections
+    public ICollection<PipeConnection> ConnectedClients => Connections
         .Where(connection => connection.IsConnected)
         .ToList();
 
     /// <inheritdoc />
-    public bool IsStarted => ListenWorker is { Task: { IsCompleted: false, IsCanceled: false, IsFaulted: false } };
+    public bool IsStarted => ListenWorker?.IsRunning == true;
 
-    private TaskWorker? ListenWorker { get; set; }
+    private ThreadWorker? ListenWorker { get; set; }
 
     private volatile bool _isDisposed;
 
@@ -123,19 +123,28 @@ public class PipeServer : IPipeServer
     #region Public methods
 
     /// <inheritdoc />
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public void Start(CancellationToken cancellationToken = default)
     {
         if (IsStarted)
         {
             throw new InvalidOperationException("Server already started");
         }
 
-        await StopAsync(cancellationToken).ConfigureAwait(false);
+        Stop(cancellationToken);
 
-        var source = new TaskCompletionSource<bool>();
-        using var registration = cancellationToken.Register(() => source.TrySetCanceled(cancellationToken));
+        using var started = new ManualResetEventSlim(false);
+        Exception? startException = null;
+        var startSignaled = 0;
+        Action<Exception?> signalStart = exception =>
+        {
+            if (Interlocked.CompareExchange(ref startSignaled, 1, 0) == 0)
+            {
+                startException = exception;
+                started.Set();
+            }
+        };
 
-        ListenWorker = new TaskWorker(async token =>
+        ListenWorker = new ThreadWorker(token =>
         {
             while (!token.IsCancellationRequested)
             {
@@ -146,32 +155,21 @@ public class PipeServer : IPipeServer
                     // Send the client the name of the data pipe to use.
                     try
                     {
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-                        var serverStream = CreatePipeStreamFunc?.Invoke(PipeName) ?? PipeServerFactory.Create(PipeName);
-                        await using (serverStream.ConfigureAwait(false))
-#elif NET461_OR_GREATER || NETSTANDARD2_0
                         using var serverStream = CreatePipeStreamFunc?.Invoke(PipeName) ?? PipeServerFactory.Create(PipeName);
-#else
-#error Target Framework is not supported
-#endif
                         {
                             PipeStreamInitializeAction?.Invoke(serverStream);
 
-                            source.TrySetResult(true);
+                            signalStart(null);
 
-                            await serverStream.WaitForConnectionAsync(token).ConfigureAwait(false);
-
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-                            using var handshakeWrapper = new PipeStreamWrapper(serverStream);
-                            await using (handshakeWrapper.ConfigureAwait(false))
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-                            using var handshakeWrapper = new PipeStreamWrapper(serverStream);
-#else
-#error Target Framework is not supported
-#endif
+                            using (PipeCancellation.RegisterWaitForConnection(PipeName, serverStream, token))
                             {
-                                await handshakeWrapper.WriteAsync(Encoding.UTF8.GetBytes(connectionPipeName), token)
-                                    .ConfigureAwait(false);
+                                serverStream.WaitForConnection();
+                            }
+                            token.ThrowIfCancellationRequested();
+
+                            using var handshakeWrapper = new PipeStreamWrapper(serverStream);
+                            {
+                                handshakeWrapper.Write(Encoding.UTF8.GetBytes(connectionPipeName), token);
                             }
                         }
                     }
@@ -182,7 +180,7 @@ public class PipeServer : IPipeServer
                             throw;
                         }
 
-                        source.TrySetException(exception);
+                        signalStart(exception);
                         break;
                     }
 
@@ -194,18 +192,16 @@ public class PipeServer : IPipeServer
 
                     try
                     {
-                        await connectionStream.WaitForConnectionAsync(token).ConfigureAwait(false);
+                        using (PipeCancellation.RegisterWaitForConnection(connectionPipeName, connectionStream, token))
+                        {
+                            connectionStream.WaitForConnection();
+                        }
+                        token.ThrowIfCancellationRequested();
                     }
                     catch
                     {
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-                        await connectionStream.DisposeAsync().ConfigureAwait(false);
-#elif NET461_OR_GREATER || NETSTANDARD2_0
                         connectionStream.Dispose();
-#else
-#error Target Framework is not supported
-#endif
-
+                        token.ThrowIfCancellationRequested();
                         throw;
                     }
 
@@ -225,10 +221,12 @@ public class PipeServer : IPipeServer
                 // Catch the IOException that is raised if the pipe is broken or disconnected.
                 catch (IOException)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(1), token).ConfigureAwait(false);
+                    token.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(1));
+                    token.ThrowIfCancellationRequested();
                 }
                 catch (Exception exception)
                 {
+                    signalStart(exception);
                     OnExceptionOccurred(exception);
                     break;
                 }
@@ -237,41 +235,43 @@ public class PipeServer : IPipeServer
 
         try
         {
-            await source.Task.ConfigureAwait(false);
+            started.Wait(cancellationToken);
+            if (startException != null)
+            {
+                throw startException;
+            }
         }
-        catch (Exception)
+        catch
         {
-            await StopAsync(cancellationToken).ConfigureAwait(false);
+            Stop(cancellationToken);
 
             throw;
         }
+
     }
 
     /// <summary>
-    /// Sends a message to all connected clients asynchronously.
-    /// This method returns immediately, possibly before the message has been sent to all clients.
+    /// Sends a message to all connected clients synchronously.
     /// </summary>
     /// <param name="value"></param>
     /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(byte[] value, CancellationToken cancellationToken = default)
+    public void Write(byte[] value, CancellationToken cancellationToken = default)
     {
-        await WriteAsync(value, predicate: null, cancellationToken).ConfigureAwait(false);
+        Write(value, predicate: null, cancellationToken);
     }
 
     /// <summary>
-    /// Sends a message to all connected clients asynchronously.
+    /// Sends a message to all connected clients synchronously.
     /// </summary>
     /// <param name="value"></param>
     /// <param name="predicate"></param>
     /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(byte[] value, Predicate<PipeConnection>? predicate, CancellationToken cancellationToken = default)
+    public void Write(byte[] value, Predicate<PipeConnection>? predicate, CancellationToken cancellationToken = default)
     {
-        var tasks = Connections
-            .Where(connection => connection.IsConnected && (predicate == null || predicate(connection)))
-            .Select(connection => connection.WriteAsync(value, cancellationToken))
-            .ToList();
-
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        foreach (var connection in Connections.Where(connection => connection.IsConnected && (predicate == null || predicate(connection))))
+        {
+            connection.Write(value, cancellationToken);
+        }
     }
 
     /// <summary>
@@ -280,28 +280,29 @@ public class PipeServer : IPipeServer
     /// <param name="value"></param>
     /// <param name="pipeName"></param>
     /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(byte[] value, string pipeName, CancellationToken cancellationToken = default)
+    public void Write(byte[] value, string pipeName, CancellationToken cancellationToken = default)
     {
-        await WriteAsync(value, connection => connection.PipeName == pipeName, cancellationToken).ConfigureAwait(false);
+        Write(value, connection => connection.PipeName == pipeName, cancellationToken);
     }
 
     /// <inheritdoc />
-    public async Task StopAsync(CancellationToken _ = default)
+    public void Stop(CancellationToken _ = default)
     {
         if (ListenWorker != null)
         {
-            await ListenWorker.StopAsync().ConfigureAwait(false);
+            ListenWorker.Stop();
 
             ListenWorker = null;
         }
 
-        var tasks = Connections
-            .Select(connection => connection.StopAsync())
-            .ToList();
+        var connections = Connections.ToList();
 
         Connections.Clear();
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        foreach (var connection in connections)
+        {
+            connection.Stop();
+        }
     }
 
     #endregion
@@ -309,7 +310,7 @@ public class PipeServer : IPipeServer
     #region IDisposable
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
         if (_isDisposed)
         {
@@ -318,7 +319,7 @@ public class PipeServer : IPipeServer
 
         _isDisposed = true;
 
-        await StopAsync().ConfigureAwait(false);
+        Stop();
 
         GC.SuppressFinalize(this);
     }
@@ -368,7 +369,7 @@ public class PipeServer<T> : PipeServer, IPipeServer<T>
     /// <summary>
     /// Connected clients.
     /// </summary>
-    public new IReadOnlyCollection<PipeConnection<T>> ConnectedClients => base.ConnectedClients
+    public new ICollection<PipeConnection<T>> ConnectedClients => base.ConnectedClients
         .OfType<PipeConnection<T>>()
         .ToList();
 
@@ -451,30 +452,27 @@ public class PipeServer<T> : PipeServer, IPipeServer<T>
     #region Public methods
 
     /// <summary>
-    /// Sends a message to all connected clients asynchronously.
-    /// This method returns immediately, possibly before the message has been sent to all clients.
+    /// Sends a message to all connected clients synchronously.
     /// </summary>
     /// <param name="value"></param>
     /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(T value, CancellationToken cancellationToken = default)
+    public void Write(T value, CancellationToken cancellationToken = default)
     {
-        await WriteAsync(value, predicate: null, cancellationToken).ConfigureAwait(false);
+        Write(value, predicate: null, cancellationToken);
     }
 
     /// <summary>
-    /// Sends a message to all connected clients asynchronously.
+    /// Sends a message to all connected clients synchronously.
     /// </summary>
     /// <param name="value"></param>
     /// <param name="predicate"></param>
     /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(T value, Predicate<PipeConnection<T>>? predicate, CancellationToken cancellationToken = default)
+    public void Write(T value, Predicate<PipeConnection<T>>? predicate, CancellationToken cancellationToken = default)
     {
-        var tasks = ConnectedClients
-            .Where(connection => predicate == null || predicate(connection))
-            .Select(connection => connection.WriteAsync(value, cancellationToken))
-            .ToList();
-
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        foreach (var connection in ConnectedClients.Where(connection => predicate == null || predicate(connection)))
+        {
+            connection.Write(value, cancellationToken);
+        }
     }
 
     /// <summary>
@@ -483,9 +481,9 @@ public class PipeServer<T> : PipeServer, IPipeServer<T>
     /// <param name="value"></param>
     /// <param name="pipeName"></param>
     /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(T value, string pipeName, CancellationToken cancellationToken = default)
+    public void Write(T value, string pipeName, CancellationToken cancellationToken = default)
     {
-        await WriteAsync(value, connection => connection.PipeName == pipeName, cancellationToken).ConfigureAwait(false);
+        Write(value, connection => connection.PipeName == pipeName, cancellationToken);
     }
 
     #endregion

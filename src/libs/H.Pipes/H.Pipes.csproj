@@ -1,28 +1,38 @@
-<Project Sdk="Microsoft.NET.Sdk">
-
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>netstandard2.0;netstandard2.1;net4.6.2;net8.0;net9.0</TargetFrameworks>
-    <NoWarn>$(NoWarn);CA1031;CS3016</NoWarn>
+    <TargetFrameworks>net40</TargetFrameworks>
+    <NoWarn>$(NoWarn);CA1003;CA1031;CA1063;CA1716;CA1819;CA1849;CA1859;CA1861;CA2000;CA2016;CA2025;CS3016;IDE0058;CA2300;CA2302;CS1591</NoWarn>
   </PropertyGroup>
 
   <PropertyGroup Label="NuGet">
     <Description>Features:
 - Create named pipe servers that can handle multiple client connections simultaneously.
 - Send strongly-typed messages between clients and servers: any serializable .NET object can be sent over a pipe and will be automatically serialized/deserialized, including cyclical references and complex object graphs.
-- Async
-- Requires .NET Standard 2.0
+- Synchronous named-pipe I/O compatible with .NET Framework 4.0
+- Requires .NET Framework 4.0
 - Supports large messages - up to 300 MiB.
 - Server restart automatically
 - Automatically wait for the release of the pipe for the server, if it is already in use
 - Automatically waiting for a server pipe creating when client connecting
-- Automatic reconnect with a given interval and at each `client.WriteAsync`, if necessary
+- Automatic reconnect with a given interval and at each `client.Write`, if necessary
 - Supports variable formatters, default - BinaryFormatter which uses System.Runtime.Serialization.BinaryFormatter inside
 - Also available ready formatters in separate nuget packages: H.Formatters.Json
 - Supports `PipeAccessRule`'s(see `H.Pipes.AccessControl` nuget package) or more complex code to access using the `PipeServer.PipeStreamInitializeAction` property
     </Description>
   </PropertyGroup>
-  
+
+  <ItemGroup>
+    <Compile Remove="Extensions\**" />
+    <EmbeddedResource Remove="Extensions\**" />
+    <None Remove="Extensions\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Bcl.Async" Version="1.0.168" />
+  </ItemGroup>
+
   <ItemGroup Label="Usings">
+    <Using Include="H.Pipes.Utilities" />
     <Using Include="H.Formatters.BinaryFormatter" Alias="DefaultFormatter" Condition=" '$(TargetFramework)' != 'net8.0' AND '$(TargetFramework)' != 'net9.0' " />
     <Using Include="H.Formatters.SystemTextJsonFormatter" Alias="DefaultFormatter" Condition=" '$(TargetFramework)' == 'net8.0' OR '$(TargetFramework)' == 'net9.0' " />
   </ItemGroup>
@@ -35,19 +45,7 @@
     <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.10" />
   </ItemGroup>
 
-  <ItemGroup Condition=" '$(TargetFramework)' != 'net8.0' AND '$(TargetFramework)' != 'net9.0' ">
-    <ProjectReference Include="..\H.Formatters.BinaryFormatter\H.Formatters.BinaryFormatter.csproj" />
-  </ItemGroup>
-
   <ItemGroup Condition=" '$(TargetFramework)' == 'net8.0' OR '$(TargetFramework)' == 'net9.0' ">
     <ProjectReference Include="..\H.Formatters.System.Text.Json\H.Formatters.System.Text.Json.csproj" />
   </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="EventGenerator.Generator" Version="0.13.1">
-      <PrivateAssets>all</PrivateAssets>
-      <IncludeAssets>compile; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-    </PackageReference>
-  </ItemGroup>
-  
 </Project>

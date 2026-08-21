@@ -1,5 +1,4 @@
 ﻿using System.Timers;
-using EventGenerator;
 using Timer = System.Timers.Timer;
 
 // ReSharper disable UnusedMember.Global
@@ -10,14 +9,17 @@ namespace H.Pipes;
 /// Watches the directory "\\.\pipe\" and reports on new events
 /// <![CDATA[!!! WARNING: Use it carefully, it is very slow !!!]]>
 /// </summary>
-[Event<string>("Created", PropertyNames = new[] { "Name" },
-    Description = "When any pipe created.")]
-[Event<string>("Deleted", PropertyNames = new[] { "Name" },
-    Description = "When any pipe deleted.")]
-[Event<Exception>("ExceptionOccurred", PropertyNames = new[] { "Exception" },
-    Description = "When any exception is thrown.")]
 public sealed partial class PipeWatcher : IDisposable
 {
+    /// <summary>Raised when a pipe is created.</summary>
+    public event EventHandler<PipeChangedEventArgs>? Created;
+
+    /// <summary>Raised when a pipe is deleted.</summary>
+    public event EventHandler<PipeChangedEventArgs>? Deleted;
+
+    /// <summary>Raised when watching fails.</summary>
+    public event EventHandler<H.Pipes.Args.ExceptionEventArgs>? ExceptionOccurred;
+
     #region Properties
 
     /// <summary>
@@ -27,7 +29,7 @@ public sealed partial class PipeWatcher : IDisposable
 
     private Timer Timer { get; }
 
-    private IReadOnlyCollection<string> LastPipes { get; set; } = new List<string>();
+    private ICollection<string> LastPipes { get; set; } = new List<string>();
 
     #endregion
 
@@ -56,18 +58,18 @@ public sealed partial class PipeWatcher : IDisposable
 
             foreach (var name in pipes.Except(LastPipes))
             {
-                _ = OnCreated(name);
+                Created?.Invoke(this, new PipeChangedEventArgs(name));
             }
             foreach (var name in LastPipes.Except(pipes))
             {
-                _ = OnDeleted(name);
+                Deleted?.Invoke(this, new PipeChangedEventArgs(name));
             }
 
             LastPipes = pipes;
         }
         catch (Exception exception)
         {
-            _ = OnExceptionOccurred(exception);
+            ExceptionOccurred?.Invoke(this, new H.Pipes.Args.ExceptionEventArgs(exception));
         }
     }
 
@@ -122,7 +124,7 @@ public sealed partial class PipeWatcher : IDisposable
     /// <summary>
     /// Returns list of active pipes
     /// </summary>
-    public static IReadOnlyCollection<string> GetActivePipes()
+    public static ICollection<string> GetActivePipes()
     {
         return Directory
             .EnumerateFiles(@"\\.\pipe\")
@@ -149,4 +151,19 @@ public sealed partial class PipeWatcher : IDisposable
     }
 
 #endregion
+}
+
+/// <summary>
+/// Describes a named pipe created or deleted by <see cref="PipeWatcher"/>.
+/// </summary>
+public sealed class PipeChangedEventArgs : EventArgs
+{
+    /// <summary>The pipe name.</summary>
+    public string Name { get; private set; }
+
+    /// <summary>Creates event arguments for a pipe name.</summary>
+    public PipeChangedEventArgs(string name)
+    {
+        Name = name;
+    }
 }

@@ -13,26 +13,24 @@ public static class PipeServerFactory
     /// <param name="pipeName"></param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    public static async Task<NamedPipeServerStream> CreateAndWaitAsync(string pipeName, CancellationToken cancellationToken = default)
+    public static NamedPipeServerStream CreateAndWait(string pipeName, CancellationToken cancellationToken = default)
     {
         var pipe = Create(pipeName);
 
         try
         {
-            await pipe.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
+            using (PipeCancellation.RegisterWaitForConnection(pipeName, pipe, cancellationToken))
+            {
+                pipe.WaitForConnection();
+            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             return pipe;
         }
         catch
         {
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-            await pipe.DisposeAsync().ConfigureAwait(false);
-#elif NET461_OR_GREATER || NETSTANDARD2_0
             pipe.Dispose();
-#else
-#error Target Framework is not supported
-#endif
-
+            cancellationToken.ThrowIfCancellationRequested();
             throw;
         }
     }
@@ -44,23 +42,9 @@ public static class PipeServerFactory
     /// <returns></returns>
     public static NamedPipeServerStream Create(string pipeName)
     {
-#if NET6_0_OR_GREATER
-        if (OperatingSystem.IsWindows())
-        {
-            return NamedPipeServerStreamAcl.Create(
-                pipeName: pipeName,
-                direction: PipeDirection.InOut,
-                maxNumberOfServerInstances: 1,
-                transmissionMode: PipeTransmissionMode.Byte,
-                options: PipeOptions.Asynchronous | PipeOptions.WriteThrough,
-                inBufferSize: 0,
-                outBufferSize: 0,
-                pipeSecurity: null,
-                inheritability: HandleInheritability.None,
-                additionalAccessRights: 0);
-        }
-#endif
-
+        // A duplex pipe has a dedicated blocking reader while callers may write from
+        // another thread. The overlapped handle is therefore required even though
+        // this net40 implementation only exposes and invokes synchronous APIs.
         return new NamedPipeServerStream(
             pipeName: pipeName,
             direction: PipeDirection.InOut,

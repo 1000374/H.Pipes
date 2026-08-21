@@ -7,12 +7,6 @@ namespace H.Pipes.IO;
 /// Wraps a <see cref="PipeStream"/> object and writes to it.
 /// </summary>
 public sealed class PipeStreamWriter : IDisposable
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-        , IAsyncDisposable
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-#else
-#error Target Framework is not supported
-#endif
 {
     #region Properties
 
@@ -39,17 +33,12 @@ public sealed class PipeStreamWriter : IDisposable
 
     #region Private stream writers
 
-    private async Task WriteLengthAsync(int length, CancellationToken cancellationToken = default)
+    private void WriteLength(int length, CancellationToken cancellationToken = default)
     {
         var buffer = BitConverter.GetBytes(IPAddress.HostToNetworkOrder(length));
 
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-        await BaseStream.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-        await BaseStream.WriteAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
-#else
-#error Target Framework is not supported
-#endif
+        cancellationToken.ThrowIfCancellationRequested();
+        BaseStream.Write(buffer, 0, buffer.Length);
     }
 
     /// <summary>
@@ -57,27 +46,21 @@ public sealed class PipeStreamWriter : IDisposable
     /// </summary>
     /// <param name="buffer">Object to write to the pipe</param>
     /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(byte[] buffer, CancellationToken cancellationToken = default)
+    public void Write(byte[] buffer, CancellationToken cancellationToken = default)
     {
         buffer = buffer ?? throw new ArgumentNullException(nameof(buffer));
 
-        await SemaphoreSlim.WaitAsync(cancellationToken).ConfigureAwait(false);
+        SemaphoreSlim.Wait(cancellationToken);
 
         try
         {
-            await WriteLengthAsync(buffer.Length, cancellationToken).ConfigureAwait(false);
-
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-            await BaseStream.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-            await BaseStream.WriteAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
-#else
-#error Target Framework is not supported
-#endif
+            WriteLength(buffer.Length, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            BaseStream.Write(buffer, 0, buffer.Length);
 
             try
             {
-                await BaseStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                BaseStream.Flush();
             }
             catch (IOException)
             {
@@ -90,7 +73,6 @@ public sealed class PipeStreamWriter : IDisposable
         }
     }
 
-#if NET461_OR_GREATER || NET5_0_OR_GREATER
     /// <summary>
     /// Waits for the other end of the pipe to read all sent bytes.
     /// </summary>
@@ -99,13 +81,6 @@ public sealed class PipeStreamWriter : IDisposable
     /// <exception cref="IOException">The pipe is broken or another I/O error occurred.</exception>
     public void WaitForPipeDrain()
     {
-#if NET5_0_OR_GREATER
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-#endif
-
         try
         {
             BaseStream.WaitForPipeDrain();
@@ -115,10 +90,6 @@ public sealed class PipeStreamWriter : IDisposable
             // ignoring IOException according this issue: https://github.com/HavenDV/H.Pipes/issues/22#issuecomment-1144234017
         }
     }
-#elif NETSTANDARD2_0_OR_GREATER
-#else
-#error Target Framework is not supported
-#endif
 
     #endregion
 
@@ -132,21 +103,6 @@ public sealed class PipeStreamWriter : IDisposable
         BaseStream.Dispose();
         SemaphoreSlim.Dispose();
     }
-
-#if NETSTANDARD2_1 || NETCOREAPP3_1_OR_GREATER
-    /// <summary>
-    /// Dispose internal <see cref="PipeStream"/>
-    /// </summary>
-    public async ValueTask DisposeAsync()
-    {
-        await BaseStream.DisposeAsync().ConfigureAwait(false);
-
-        SemaphoreSlim.Dispose();
-    }
-#elif NET461_OR_GREATER || NETSTANDARD2_0
-#else
-#error Target Framework is not supported
-#endif
 
     #endregion
 }

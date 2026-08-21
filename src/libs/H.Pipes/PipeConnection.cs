@@ -1,4 +1,4 @@
-using System.IO.Pipes;
+﻿using System.IO.Pipes;
 using H.Formatters;
 using H.Pipes.Args;
 using H.Pipes.IO;
@@ -39,7 +39,8 @@ public class PipeConnection : IPipeConnection
     public PipeStream PipeStream { get; }
 
     private PipeStreamWrapper PipeStreamWrapper { get; }
-    private TaskWorker? ReadWorker { get; set; }
+    private ThreadWorker? ReadWorker { get; set; }
+    private int _isStopped;
 
     #endregion
 
@@ -74,11 +75,9 @@ public class PipeConnection : IPipeConnection
     /// <param name="message"></param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    protected virtual Task OnMessageReceivedAsync(byte[]? message, CancellationToken cancellationToken = default)
+    protected virtual void OnMessageReceived(byte[]? message, CancellationToken cancellationToken = default)
     {
         MessageReceived?.Invoke(this, new ConnectionMessageEventArgs(this, message));
-
-        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -123,7 +122,7 @@ public class PipeConnection : IPipeConnection
             throw new InvalidOperationException("Connection already started");
         }
 
-        ReadWorker = new TaskWorker(async cancellationToken =>
+        ReadWorker = new ThreadWorker(cancellationToken =>
         {
             if (!PipeStreamWrapper.CanRead)
             {
@@ -134,13 +133,13 @@ public class PipeConnection : IPipeConnection
             {
                 try
                 {
-                    var bytes = await PipeStreamWrapper.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    var bytes = PipeStreamWrapper.Read(cancellationToken);
                     if (bytes == null && !IsConnected)
                     {
                         break;
                     }
 
-                    await OnMessageReceivedAsync(bytes, cancellationToken).ConfigureAwait(false);
+                    OnMessageReceived(bytes, cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -162,30 +161,36 @@ public class PipeConnection : IPipeConnection
     /// </summary>
     /// <param name="value"></param>
     /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(byte[] value, CancellationToken cancellationToken = default)
+    public void Write(byte[] value, CancellationToken cancellationToken = default)
     {
         if (!IsConnected || !PipeStreamWrapper.CanWrite)
         {
             throw new InvalidOperationException("Client is not connected");
         }
 
-        await PipeStreamWrapper.WriteAsync(value, cancellationToken).ConfigureAwait(false);
+        PipeStreamWrapper.Write(value, cancellationToken);
     }
 
     /// <summary>
     /// Dispose internal resources.
     /// </summary>
-    public async Task StopAsync()
+    public void Stop()
     {
-        var readWorker = ReadWorker;
-        if (readWorker != null)
+        if (Interlocked.Exchange(ref _isStopped, 1) != 0)
         {
-            ReadWorker = null;
-
-            await readWorker.StopAsync().ConfigureAwait(false);
+            return;
         }
 
-        await PipeStreamWrapper.StopAsync().ConfigureAwait(false);
+        var readWorker = ReadWorker;
+        ReadWorker = null;
+
+        // Closing the stream is what releases a blocking synchronous Read on .NET 4.0.
+        PipeStreamWrapper.Dispose();
+
+        if (readWorker != null)
+        {
+            readWorker.Stop();
+        }
     }
 
     /// <summary>
@@ -216,9 +221,9 @@ public class PipeConnection : IPipeConnection
     /// <summary>
     /// Dispose internal resources.
     /// </summary>
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
-        await StopAsync().ConfigureAwait(false);
+        Stop();
 
         GC.SuppressFinalize(this);
     }
@@ -267,15 +272,13 @@ public class PipeConnection<T> : PipeConnection, IPipeConnection<T>
     }
 
     /// <inheritdoc />
-    protected override async Task OnMessageReceivedAsync(byte[]? message, CancellationToken cancellationToken = default)
+    protected override void OnMessageReceived(byte[]? message, CancellationToken cancellationToken = default)
     {
-        var obj = Formatter is IAsyncFormatter asyncFormatter
-            ? await asyncFormatter.DeserializeAsync<T>(message, cancellationToken).ConfigureAwait(false)
-            : Formatter.Deserialize<T>(message);
+        var obj = Formatter.Deserialize<T>(message);
 
         MessageReceived?.Invoke(this, new ConnectionMessageEventArgs<T?>(this, obj));
 
-        await base.OnMessageReceivedAsync(message, cancellationToken).ConfigureAwait(false);
+        base.OnMessageReceived(message, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -304,13 +307,12 @@ public class PipeConnection<T> : PipeConnection, IPipeConnection<T>
     /// </summary>
     /// <param name="value"></param>
     /// <param name="cancellationToken"></param>
-    public async Task WriteAsync(T value, CancellationToken cancellationToken = default)
+    public void Write(T value, CancellationToken cancellationToken = default)
     {
-        var bytes = Formatter is IAsyncFormatter asyncFormatter
-            ? await asyncFormatter.SerializeAsync(value, cancellationToken).ConfigureAwait(false)
-            : Formatter.Serialize(value);
+        cancellationToken.ThrowIfCancellationRequested();
+        var bytes = Formatter.Serialize(value);
 
-        await WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        Write(bytes, cancellationToken);
     }
 
     #endregion
